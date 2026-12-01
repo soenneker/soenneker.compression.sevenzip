@@ -47,11 +47,11 @@
 
     <ItemGroup>
         <PackageReference Include="SharpCompress" Version="0.50.12" />
-        <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.41" />
+        <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.42" />
         <PackageReference Include="Soenneker.Libraries.SevenZip" Version="11.0.575" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Libraries.SevenZip.Linux" Version="11.0.566" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Utils.Process" Version="11.0.1633" />
-        <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.336" />
+        <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.337" />
     </ItemGroup>
     <ItemGroup>
     </ItemGroup>
