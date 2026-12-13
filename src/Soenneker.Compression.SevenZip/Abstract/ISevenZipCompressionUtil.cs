@@ -13,7 +13,7 @@ public interface ISevenZipCompressionUtil
     /// </summary>
     /// <param name="fileNamePath">Path of the 7-Zip archive.</param>
     /// <param name="specificFileFilter">Optional case-insensitive filename suffix. This is not a glob.</param>
-    /// <param name="isParallel">Whether to extract entries concurrently. Sequential extraction is the safe default.</param>
+    /// <param name="isParallel">Whether to extract independent entries concurrently. Solid archives are streamed in order.</param>
     /// <param name="cancellationToken">Token used to cancel the operation.</param>
     /// <returns>The temporary output directory. The caller is responsible for deleting it.</returns>
     ValueTask<string> ExtractAdvanced(string fileNamePath, string? specificFileFilter = null, bool isParallel = false,

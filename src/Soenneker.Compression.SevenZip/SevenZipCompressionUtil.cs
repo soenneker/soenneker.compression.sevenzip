@@ -1,10 +1,10 @@
 using Microsoft.Extensions.Logging;
 using SharpCompress.Archives;
+using SharpCompress.Readers;
 using SharpCompress.Archives.SevenZip;
 using Soenneker.Compression.SevenZip.Abstract;
 using Soenneker.Extensions.Task;
 using Soenneker.Extensions.ValueTask;
-using Soenneker.Asyncs.Semaphores;
 using Soenneker.Utils.Directory.Abstract;
 using Soenneker.Utils.Process.Abstract;
 using Soenneker.Utils.Paths.Resources.Abstract;
@@ -52,82 +52,95 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
 
         try
         {
+            // Full, normalized root used for traversal protection
+            string rootFullPath = EnsureTrailingSeparator(Path.GetFullPath(tempDir));
 
-        // Full, normalized root used for traversal protection
-        string rootFullPath = EnsureTrailingSeparator(Path.GetFullPath(tempDir));
-
-        var fsOptions = new FileStreamOptions
-        {
-            Mode = FileMode.Open,
-            Access = FileAccess.Read,
-            Share = FileShare.Read,
-            Options = FileOptions.SequentialScan
-        };
-
-        await using var stream = new FileStream(fileNamePath, fsOptions);
-        await using IAsyncArchive archive = await SevenZipArchive.OpenAsyncArchive(stream, cancellationToken: cancellationToken)
-                                                          .NoSync();
-
-        // Materialize matching entries once; SevenZipArchiveEntry is a reference type
-        // and we need a stable snapshot before extracting.
-        List<IArchiveEntry> entries = new(capacity: 32);
-        var destinationPaths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-
-        await foreach (IArchiveEntry archiveEntry in archive.EntriesAsync.WithCancellation(cancellationToken))
-        {
-            // Fast rejects
-            if (archiveEntry.IsDirectory)
-                continue;
-
-            string? key = archiveEntry.Key;
-            if (key.IsNullOrEmpty())
-                continue;
-
-            if (!archiveEntry.LinkTarget.IsNullOrEmpty())
-                throw new InvalidDataException($"Archive entry is a symbolic link and cannot be extracted safely: {key}");
-
-            if (specificFileFilter != null && !key.EndsWith(specificFileFilter, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string destinationPath = GetSafeDestinationPath(rootFullPath, key);
-            if (!destinationPaths.Add(destinationPath))
-                throw new InvalidDataException($"Multiple archive entries resolve to the same destination: {key}");
-
-            entries.Add(archiveEntry);
-        }
-
-        if (entries.Count == 0)
-        {
-            _logger.LogWarning("No entries matched the specified filter '{filter}'.", specificFileFilter);
-            return tempDir;
-        }
-
-        if (isParallel)
-        {
-            // Bounded concurrency prevents threadpool thrash on large archives.
-            int dop = Math.Clamp(Environment.ProcessorCount, 1, 8);
-            var gate = new AsyncSemaphore(dop);
-
-            var tasks = new Task[entries.Count];
-
-            for (var i = 0; i < entries.Count; i++)
+            var fsOptions = new FileStreamOptions
             {
-                IArchiveEntry entry = entries[i];
-                tasks[i] = ProcessEntryBounded(entry, rootFullPath, gate, cancellationToken);
+                Mode = FileMode.Open,
+                Access = FileAccess.Read,
+                Share = FileShare.Read,
+                Options = FileOptions.SequentialScan
+            };
+
+            await using var stream = new FileStream(fileNamePath, fsOptions);
+            await using IAsyncArchive archive = await SevenZipArchive.OpenAsyncArchive(stream, cancellationToken: cancellationToken)
+                                                              .NoSync();
+
+            // Materialize matching entries once; SevenZipArchiveEntry is a reference type
+            // and we need a stable snapshot before extracting.
+            List<(IArchiveEntry Entry, string Destination)> entries = new(capacity: 32);
+            var destinationPaths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+            await foreach (IArchiveEntry archiveEntry in archive.EntriesAsync.WithCancellation(cancellationToken))
+            {
+                // Fast rejects
+                if (archiveEntry.IsDirectory)
+                    continue;
+
+                string? key = archiveEntry.Key;
+                if (key.IsNullOrEmpty())
+                    continue;
+
+                if (!archiveEntry.LinkTarget.IsNullOrEmpty())
+                    throw new InvalidDataException($"Archive entry is a symbolic link and cannot be extracted safely: {key}");
+
+                if (specificFileFilter != null && !key.EndsWith(specificFileFilter, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string destinationPath = GetSafeDestinationPath(rootFullPath, key);
+                if (!destinationPaths.Add(destinationPath))
+                    throw new InvalidDataException($"Multiple archive entries resolve to the same destination: {key}");
+
+                entries.Add((archiveEntry, destinationPath));
             }
 
-            await Task.WhenAll(tasks)
-                      .NoSync();
-        }
-        else
-        {
-            for (var i = 0; i < entries.Count; i++)
-                await ProcessEntryInline(entries[i], rootFullPath, cancellationToken)
-                    .NoSync();
-        }
+            if (entries.Count == 0)
+            {
+                _logger.LogWarning("No entries matched the specified filter '{filter}'.", specificFileFilter);
+                return tempDir;
+            }
 
-        _logger.LogInformation("Finished extracting {fileName} to directory ({dir})", fileNamePath, tempDir);
-        return tempDir;
+            if (entries.Count > 1 && await archive.IsSolidAsync().NoSync())
+            {
+                // Solid entries share a compression dictionary. Decode each block just once in archive order.
+                var destinations = new Dictionary<string, string>(entries.Count, StringComparer.Ordinal);
+                foreach ((IArchiveEntry entry, string destination) in entries)
+                    destinations.Add(entry.Key!, destination);
+
+                await using IAsyncReader reader = await archive.ExtractAllEntriesAsync().NoSync();
+                while (await reader.MoveToNextEntryAsync(cancellationToken).NoSync())
+                {
+                    if (reader.Entry.IsDirectory || reader.Entry.Key is not string key || !destinations.Remove(key, out string? destination))
+                        continue;
+
+                    await _directoryUtil.Create(Path.GetDirectoryName(destination)!, true, cancellationToken).NoSync();
+                    await reader.WriteEntryToFileAsync(destination, null, cancellationToken).NoSync();
+                    if (destinations.Count == 0)
+                        break;
+                }
+
+                if (destinations.Count != 0)
+                    throw new InvalidDataException("The archive ended before all selected entries were extracted.");
+            }
+            else if (isParallel && entries.Count > 1)
+            {
+                // Concurrent seeks on the same archive stream can corrupt reads. Give each worker its own cursor.
+                int workers = Math.Min(entries.Count, Math.Clamp(Environment.ProcessorCount, 1, 8));
+                var tasks = new Task[workers];
+                for (int i = 0; i < workers; i++)
+                    tasks[i] = ExtractPartition(fileNamePath, entries, i, workers, cancellationToken);
+
+                await Task.WhenAll(tasks).NoSync();
+            }
+            else
+            {
+                foreach ((IArchiveEntry entry, string destination) in entries)
+                    await ProcessEntryInline(entry, destination, cancellationToken).NoSync();
+            }
+
+            _logger.LogInformation("Finished extracting {fileName} to directory ({dir})", fileNamePath, tempDir);
+            return tempDir;
         }
         catch
         {
@@ -144,24 +157,39 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
         }
     }
 
-    private Task ProcessEntryBounded(IArchiveEntry entry, string rootFullPath, AsyncSemaphore gate, CancellationToken cancellationToken)
+    private async Task ExtractPartition(string fileNamePath, List<(IArchiveEntry Entry, string Destination)> entries, int index, int stride,
+        CancellationToken cancellationToken)
     {
-        // Minimal async state: wait bounded, then run extraction on threadpool (SharpCompress is sync).
-        return Task.Run(async () =>
+        if (index == 0)
         {
-            using SemaphoreLease lease = await gate.Acquire(cancellationToken).NoSync();
-            await ProcessEntryInline(entry, rootFullPath, cancellationToken).NoSync();
-        }, cancellationToken);
+            for (int i = 0; i < entries.Count; i += stride)
+                await ProcessEntryInline(entries[i].Entry, entries[i].Destination, cancellationToken).NoSync();
+
+            return;
+        }
+
+        await using FileStream stream = File.OpenRead(fileNamePath);
+        await using IAsyncArchive archive = await SevenZipArchive.OpenAsyncArchive(stream, cancellationToken: cancellationToken).NoSync();
+        await foreach (IArchiveEntry entry in archive.EntriesAsync.WithCancellation(cancellationToken))
+        {
+            if (entry.IsDirectory || entry.Key != entries[index].Entry.Key)
+                continue;
+
+            if (!entry.LinkTarget.IsNullOrEmpty())
+                throw new InvalidDataException($"Archive entry is a symbolic link and cannot be extracted safely: {entry.Key}");
+
+            await ProcessEntryInline(entry, entries[index].Destination, cancellationToken).NoSync();
+            index += stride;
+            if (index >= entries.Count)
+                return;
+        }
+
+        throw new InvalidDataException("The archive ended before all selected entries were extracted.");
     }
 
-    private async ValueTask ProcessEntryInline(IArchiveEntry entry, string rootFullPath, CancellationToken cancellationToken)
+    private async ValueTask ProcessEntryInline(IArchiveEntry entry, string destinationPath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
-        string key = entry.Key!;
-
-        // Compute safe destination path (blocks traversal)
-        string destinationPath = GetSafeDestinationPath(rootFullPath, key);
 
         // Ensure containing directory exists (cheap if already exists)
         string dir = Path.GetDirectoryName(destinationPath)!;
@@ -170,7 +198,8 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
                             .NoSync();
 
         // Per-entry info logs can be *very* noisy/slow on big archives.
-        _logger.LogDebug("Extracting {entry} ({size})...", key, entry.Size);
+        if (_logger.IsEnabled(LogLevel.Debug))
+            _logger.LogDebug("Extracting {entry} ({size})...", entry.Key, entry.Size);
 
         await entry.WriteToFileAsync(destinationPath, null, cancellationToken)
                    .NoSync();
