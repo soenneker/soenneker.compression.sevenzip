@@ -269,11 +269,22 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
 
     private static string GetSafeDestinationPath(string rootFullPath, string entryKey)
     {
-        // Normalize separators (archives often use '/')
-        string normalizedRelative = entryKey.Replace('/', Path.DirectorySeparatorChar);
+        // The normalized root already ends in a separator. Keep Path.Combine semantics for rooted entries.
+        char separator = '/';
+        string combined;
+        if (Path.IsPathRooted(entryKey) || entryKey.StartsWith(separator))
+        {
+            combined = Path.Combine(rootFullPath, entryKey.Replace(separator, Path.DirectorySeparatorChar));
+        }
+        else
+        {
+            combined = string.Create(rootFullPath.Length + entryKey.Length, (rootFullPath, entryKey, separator), static (buffer, state) =>
+            {
+                state.rootFullPath.AsSpan().CopyTo(buffer);
+                state.entryKey.AsSpan().Replace(buffer[state.rootFullPath.Length..], state.separator, Path.DirectorySeparatorChar);
+            });
+        }
 
-        // Combine + fullpath, then verify it's still under root
-        string combined = Path.Combine(rootFullPath, normalizedRelative);
         string full = Path.GetFullPath(combined);
 
         // Root already has trailing separator; this becomes a cheap prefix test.
