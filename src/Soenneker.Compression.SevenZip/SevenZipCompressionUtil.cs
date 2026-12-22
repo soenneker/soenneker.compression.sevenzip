@@ -24,6 +24,26 @@ namespace Soenneker.Compression.SevenZip;
 /// <inheritdoc cref="ISevenZipCompressionUtil"/>
 public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
 {
+    private static readonly Action<ILogger, string, string, Exception?> _logExtracting =
+        LoggerMessage.Define<string, string>(LogLevel.Information, default,
+            "Extracting file ({file}) to temp dir ({dir})...");
+
+    private static readonly Action<ILogger, string?, Exception?> _logNoMatches =
+        LoggerMessage.Define<string?>(LogLevel.Warning, default,
+            "No entries matched the specified filter '{filter}'.");
+
+    private static readonly Action<ILogger, string, string, Exception?> _logExtracted =
+        LoggerMessage.Define<string, string>(LogLevel.Information, default,
+            "Finished extracting {fileName} to directory ({dir})");
+
+    private static readonly Action<ILogger, string?, long, Exception?> _logEntry =
+        LoggerMessage.Define<string?, long>(LogLevel.Debug, default,
+            "Extracting {entry} ({size})...");
+
+    private static readonly Action<ILogger, string, Exception?> _logRunning =
+        LoggerMessage.Define<string>(LogLevel.Information, default,
+            "Running bundled 7-Zip extraction with {exe}");
+
     private readonly ILogger<SevenZipCompressionUtil> _logger;
     private readonly IDirectoryUtil _directoryUtil;
     private readonly IProcessUtil _processUtil;
@@ -48,7 +68,7 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
     {
         string tempDir = await _directoryUtil.CreateTempDirectory(cancellationToken)
                                              .NoSync();
-        _logger.LogInformation("Extracting file ({file}) to temp dir ({dir})...", fileNamePath, tempDir);
+        _logExtracting(_logger, fileNamePath, tempDir, null);
 
         try
         {
@@ -97,7 +117,7 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
 
             if (entries.Count == 0)
             {
-                _logger.LogWarning("No entries matched the specified filter '{filter}'.", specificFileFilter);
+                _logNoMatches(_logger, specificFileFilter, null);
                 return tempDir;
             }
 
@@ -139,7 +159,7 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
                     await ProcessEntryInline(entry, destination, cancellationToken).NoSync();
             }
 
-            _logger.LogInformation("Finished extracting {fileName} to directory ({dir})", fileNamePath, tempDir);
+            _logExtracted(_logger, fileNamePath, tempDir, null);
             return tempDir;
         }
         catch
@@ -199,7 +219,7 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
 
         // Per-entry info logs can be *very* noisy/slow on big archives.
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Extracting {entry} ({size})...", entry.Key, entry.Size);
+            _logEntry(_logger, entry.Key, entry.Size, null);
 
         await entry.WriteToFileAsync(destinationPath, null, cancellationToken)
                    .NoSync();
@@ -222,13 +242,13 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
 
         string tempDir = await _directoryUtil.CreateTempDirectory(cancellationToken)
                                              .NoSync();
-        _logger.LogInformation("Extracting file ({file}) to temp dir ({dir})...", archivePath, tempDir);
+        _logExtracting(_logger, archivePath, tempDir, null);
 
         try
         {
             string args = $"x {QuoteProcessArgument(archivePath)} {QuoteProcessArgument($"-o{tempDir}")} -y -bso0 -bsp0";
 
-            _logger.LogInformation("Running bundled 7-Zip extraction with {exe}", executable);
+            _logRunning(_logger, executable, null);
 
             string executablePath = await _resourcesPathUtil.GetResourceFilePath(executable, cancellationToken)
                                                                 .NoSync();
