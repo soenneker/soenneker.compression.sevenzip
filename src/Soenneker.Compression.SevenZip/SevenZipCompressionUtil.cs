@@ -1,3 +1,6 @@
+using Soenneker.Utils.MemoryStream;
+using Soenneker.Utils.File.Abstract;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
 using SharpCompress.Archives;
 using SharpCompress.Readers;
@@ -54,9 +57,19 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
     {
     }
 
+    private readonly IFileUtil _fileUtil;
+
     public SevenZipCompressionUtil(ILogger<SevenZipCompressionUtil> logger, IDirectoryUtil directoryUtil, IProcessUtil processUtil,
         IResourcesPathUtil resourcesPathUtil)
+        : this(logger, directoryUtil, processUtil, resourcesPathUtil,
+            new Soenneker.Utils.File.FileUtil(NullLogger<Soenneker.Utils.File.FileUtil>.Instance, new MemoryStreamUtil()))
     {
+    }
+
+    public SevenZipCompressionUtil(ILogger<SevenZipCompressionUtil> logger, IDirectoryUtil directoryUtil, IProcessUtil processUtil,
+        IResourcesPathUtil resourcesPathUtil, IFileUtil fileUtil)
+    {
+        _fileUtil = fileUtil;
         _logger = logger;
         _directoryUtil = directoryUtil;
         _processUtil = processUtil;
@@ -188,7 +201,7 @@ public sealed class SevenZipCompressionUtil : ISevenZipCompressionUtil
             return;
         }
 
-        await using FileStream stream = File.OpenRead(fileNamePath);
+        await using FileStream stream = _fileUtil.OpenRead(fileNamePath);
         await using IAsyncArchive archive = await SevenZipArchive.OpenAsyncArchive(stream, cancellationToken: cancellationToken).NoSync();
         await foreach (IArchiveEntry entry in archive.EntriesAsync.WithCancellation(cancellationToken))
         {

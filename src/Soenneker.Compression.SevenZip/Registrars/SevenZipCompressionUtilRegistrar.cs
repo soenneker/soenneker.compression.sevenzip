@@ -1,3 +1,4 @@
+using Soenneker.Utils.File.Registrars;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Soenneker.Compression.SevenZip.Abstract;
@@ -19,6 +20,7 @@ public static class SevenZipCompressionUtilRegistrar
     /// <returns>The same service collection, so additional registrations can be chained.</returns>
     public static IServiceCollection AddSevenZipCompressionUtilAsSingleton(this IServiceCollection services)
     {
+        services.AddFileUtilAsSingleton();
         services.AddDirectoryUtilAsSingleton()
                 .AddProcessUtilAsSingleton()
                 .AddResourcesPathUtilAsSingleton()
@@ -34,6 +36,7 @@ public static class SevenZipCompressionUtilRegistrar
     /// <returns>The same service collection, so additional registrations can be chained.</returns>
     public static IServiceCollection AddSevenZipCompressionUtilAsScoped(this IServiceCollection services)
     {
+        services.AddFileUtilAsScoped();
         services.AddDirectoryUtilAsScoped()
                 .AddProcessUtilAsScoped()
                 .AddResourcesPathUtilAsScoped()
