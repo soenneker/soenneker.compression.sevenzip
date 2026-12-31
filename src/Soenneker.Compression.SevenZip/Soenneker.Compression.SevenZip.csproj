@@ -47,7 +47,7 @@
 
     <ItemGroup>
         <PackageReference Include="Soenneker.Utils.File" Version="11.0.2421" />
-        <PackageReference Include="SharpCompress" Version="0.50.12" />
+        <PackageReference Include="SharpCompress" Version="0.51.0" />
         <PackageReference Include="Soenneker.Libraries.SevenZip" Version="11.0.627" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Libraries.SevenZip.Linux" Version="11.0.618" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Utils.Process" Version="11.0.1686" />
